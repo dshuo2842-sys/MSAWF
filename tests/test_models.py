@@ -29,12 +29,12 @@ class ModelInterfaceTests(unittest.TestCase):
         self.assertTrue(torch.all(output.probabilities >= 0).item())
         self.assertTrue(torch.all(output.probabilities <= 1).item())
 
-    def test_classifier_supports_open_world_101_outputs(self) -> None:
+    def test_classifier_supports_open_world_100_outputs(self) -> None:
         classifier = Classifier(14_592, OPEN_WORLD_CLASSES).cpu().eval()
         features = torch.zeros((1, 14_592), dtype=torch.float32)
         with torch.no_grad():
             logits = classifier(features)
-        self.assertEqual(tuple(logits.shape), (1, 101))
+        self.assertEqual(tuple(logits.shape), (1, 100))
 
 
 if __name__ == "__main__":

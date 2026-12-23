@@ -4,15 +4,18 @@
 
 MSAWF is a research implementation for few-shot multi-tab website fingerprinting. It combines synthetic pretraining, synthetic-to-real transfer, and perturbation-aware target adaptation in a three-stage framework.
 
-This repository provides the implementation of MSAWF and its evaluation interfaces. It is not distributed as a one-command reproduction package, and paper-reported results are not regenerated during repository packaging.
+This release contains the MSAWF stage logic and offline scoring functions. The command-line interfaces initialize components only. The release does not include training data, original predictions, other methods’ training pipelines, defense simulators, or the separate checkpoint I/O package.
 
 ## Method
 
 - **Stage I:** dual-view perturbation-robust synthetic pretraining.
-- **Stage II:** progressive synthetic-to-real transfer bridging.
+- **Stage II:** clean classification on one source and one target mini-batch per update. Both domains use a shared prefix and separate BCE means. The source coefficient decreases linearly from one to zero across 20 epochs. Each epoch traverses the source once. The target stream continues across epochs and reshuffles only on exhaustion.
 - **Stage III:** dual-objective few-shot target adaptation.
 
-The paper defines the research method; the source code provides the corresponding implementation.
+Stages I and III select an original prefix before insertion and pad or truncate
+only to 15,000 afterwards. Feature consistency sums squared differences over
+feature dimensions and averages over samples. Stage II uses neither paired
+perturbations nor feature consistency.
 
 ## Repository Structure
 
@@ -23,7 +26,6 @@ msawf/augmentation/   Prefix and insertion-like transformations
 msawf/models/         Encoder, classifier, and composed model interfaces
 msawf/losses/         Training objective implementations
 msawf/trainers/       Stage I, II, and III trainers
-msawf/checkpoints/    Checkpoint serialization and lineage validation
 msawf/runtime/        Runtime, batching, logging, and CLI composition
 msawf/evaluation/     Evaluation interfaces and metrics
 scripts/              Thin wrappers around installed console entry points
@@ -52,7 +54,29 @@ Dependencies are declared in `pyproject.toml` and `requirements.txt`.
 
 Traces use packet direction values `-1` and `+1`, with `0` reserved for padding. The maximum observation length is 15,000 packets, and supported prefix lengths are 3,000, 5,000, 8,000, 10,000, and 15,000 packets.
 
-The implementation supports multi-label traces and multi-label few-shot support sets. Synthetic multi-tab traces are constructed from single-tab direction sequences using the deterministic synthesis utilities provided under `msawf.data`.
+Use the frozen source collections for paper comparisons. The deterministic five-tab synthesis utility illustrates the input schema and cannot establish membership in the original source collection.
+
+### Few-shot sampling
+
+Pass the complete, deduplicated support pool to `select_multilabel_kshot` or
+`generate_five_splits`. Set `TraceRecord.sampling_group_id` from the original
+sampling groups before computing `fingerprint_records(support_pool)`. Use unique
+group IDs across tab counts. The two-tab collection has 100 groups but only
+99 unordered label sets. Two groups contain the same pair in opposite orders.
+The mixed collection has 400 groups and 399 label sets. These pools require
+explicit group IDs. Label sets alone suffice only for one-to-one mappings.
+
+Each run orders the candidates within every group using the seed and stable
+record IDs. Taking the first `k` gives nested subsets without replacement.
+Use `expected_group_count=100` for fixed-tab collections or `400` for mixed
+traffic. The support budget is the group count times `k`. Per-class coverage
+is recorded for auditing only. A group with fewer than `k` candidates raises
+an error. The five runs use seeds 18, 28, 38, 48 and 58. At full support they
+use identical membership.
+
+Supply the fixed, separately deduplicated evaluation set as `query_records`.
+The default is an empty query set. Unselected candidates stay outside the
+evaluation set. Rebuild group-based manifests before using the v2 protocol.
 
 ## Basic Usage
 
@@ -61,13 +85,31 @@ msawf-train --help
 msawf-eval --help
 ```
 
-Experiments are controlled through JSON files under `configs/`. The command-line interfaces expose only the currently implemented package interfaces.
+The JSON examples are configuration templates. Checkpoint serialization,
+cross-stage loading and checkpoint-based evaluation need the separately
+maintained `msawf.checkpoints` package. Its files are excluded from this release.
+The offline protocol tests can run without it.
+
+```bash
+python -m unittest discover -s tests
+```
+
+Tests requiring checkpoint I/O are explicitly skipped when the package is absent.
+See [Protocol checks](PROTOCOLS.md) for assumptions and input requirements.
 
 ## Evaluation
 
-The evaluation package provides interfaces for closed-world, unified open-world, insertion-noise robustness, fixed-prefix, and early-recognition settings. Implemented summaries include Precision, Recall, F1, A@K, degradation rate, average decision length, average observation ratio, and early decision rate.
+Provide all predictions and targets for one run and condition together.
+Precision, recall and F1 use micro-averaging across traces and monitored
+website labels at a default threshold of 0.5 (inclusive). Undefined ratios
+return zero. Both closed-world and open-world targets have 100 website
+columns. A background-only row has an all-zero target. A@K excludes these
+rows. Conditional A@2 and binary detection use separate denominators.
+Compute sample standard deviation across independently scored runs.
 
-Evaluation requires user-prepared data, a compatible checkpoint, and the corresponding manifest information. Evaluation is kept separate from training and checkpoint selection.
+The streaming score uses the last checkpoint reached before the episode
+ends. A missing decision remains in the coverage and early-rate denominator.
+The decision length excludes zero padding and includes inserted observations.
 
 ## Data and Defense Notes
 

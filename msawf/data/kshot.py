@@ -1,12 +1,12 @@
-"""Deterministic multi-label K-shot support construction."""
+"""Nested K-shot support sets sampled per predefined group."""
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
-from fractions import Fraction
 from typing import Sequence
 
-from msawf.constants import MULTILABEL_KSHOT_PROTOCOL
+from msawf.constants import CLOSED_WORLD_CLASSES, MULTILABEL_KSHOT_PROTOCOL
 from msawf.data.manifest import CoverageStatistics, fingerprint_records
 from msawf.data.schema import TraceRecord
 from msawf.utils.hashing import stable_digest
@@ -17,15 +17,15 @@ class KShotProtocolError(ValueError):
 
 
 class InfeasibleKShotError(KShotProtocolError):
-    """Raised when one or more monitored classes cannot reach K coverage."""
+    """Raised when a sampling group contains fewer than k candidates."""
 
-    def __init__(self, insufficient_classes: Sequence[tuple[int, int]], k: int) -> None:
-        self.insufficient_classes = tuple(insufficient_classes)
+    def __init__(self, insufficient_groups: Sequence[tuple[str, int]], k: int) -> None:
+        self.insufficient_groups = tuple(insufficient_groups)
         details = ", ".join(
-            f"class {class_id}: {available}/{k}"
-            for class_id, available in self.insufficient_classes
+            f"group {group}: {available}/{k}"
+            for group, available in self.insufficient_groups
         )
-        super().__init__(f"K-shot coverage is infeasible ({details})")
+        super().__init__(f"K-shot sampling is infeasible ({details})")
 
 
 @dataclass(frozen=True)
@@ -66,9 +66,9 @@ def _validate_candidates(
         )
     if not classes:
         raise KShotProtocolError("monitored_classes must not be empty")
-    if k <= 0:
-        raise KShotProtocolError("K must be positive")
-    if seed < 0 or seed >= 2**64:
+    if not isinstance(k, int) or isinstance(k, bool) or k <= 0:
+        raise KShotProtocolError("K must be a positive integer")
+    if not isinstance(seed, int) or isinstance(seed, bool) or not 0 <= seed < 2**64:
         raise KShotProtocolError("seed must be an unsigned 64-bit integer")
     if not split_id.strip():
         raise KShotProtocolError("split_id must not be empty")
@@ -96,10 +96,35 @@ def _validate_candidates(
     return canonical_records, classes
 
 
-def _monitored_labels(
-    record: TraceRecord, monitored_set: frozenset[int]
-) -> frozenset[int]:
-    return frozenset(record.active_label_indices).intersection(monitored_set)
+def _group_candidates(
+    records: Sequence[TraceRecord],
+    classes: tuple[int, ...],
+) -> dict[str, list[TraceRecord]]:
+    monitored = set(classes)
+    explicit = records[0].sampling_group_id is not None
+    groups: dict[str, list[TraceRecord]] = {}
+    group_labels: dict[str, tuple[int, ...]] = {}
+    for record in records:
+        labels = record.active_label_indices
+        if not labels or not monitored.issuperset(labels):
+            raise KShotProtocolError(
+                f"support candidate {record.trace_id} requires a nonempty set of monitored labels"
+            )
+        if (record.sampling_group_id is not None) != explicit:
+            raise KShotProtocolError("sampling_group_id is missing for part of the pool")
+        group = record.sampling_group_id
+        if group is None:
+            # Two FMWF groups share the same unordered pair. Multi-hot labels
+            # cannot recover the original group assignments in this setting.
+            if len(classes) == CLOSED_WORLD_CLASSES and len(labels) == 2:
+                raise KShotProtocolError(
+                    "provide original sampling_group_id values for two-tab and mixed FMWF pools"
+                )
+            group = "labels:" + ",".join(map(str, labels))
+        if group_labels.setdefault(group, labels) != labels:
+            raise KShotProtocolError(f"inconsistent website labels in group {group!r}")
+        groups.setdefault(group, []).append(record)
+    return groups
 
 
 def select_multilabel_kshot(
@@ -110,121 +135,49 @@ def select_multilabel_kshot(
     seed: int,
     split_id: str,
     dataset_fingerprint: str,
+    query_records: Sequence[TraceRecord] = (),
+    expected_group_count: int | None = None,
 ) -> KShotSelection:
-    """Apply ``multilabel-kshot-v1`` and return an inclusion-minimal support."""
+    """Take k traces without replacement from each predefined support group.
 
+    Pass the complete support pool for every k. Group IDs must come from the
+    original data whenever several groups share a label set. Only a separate,
+    fixed query collection can supply evaluation records.
+    """
     canonical_records, classes = _validate_candidates(
         records, monitored_classes, k, seed, split_id, dataset_fingerprint
     )
-    monitored_set = frozenset(classes)
-    labels_by_id = {
-        record.trace_id: _monitored_labels(record, monitored_set)
-        for record in canonical_records
-    }
-    available = {
-        class_id: sum(
-            class_id in labels_by_id[record.trace_id] for record in canonical_records
+    query = tuple(sorted(query_records, key=lambda record: record.trace_id))
+    pool_ids = {record.trace_id for record in canonical_records}
+    pool_roots = {record.root_provenance_id for record in canonical_records}
+    for record in query:
+        if record.trace_id in pool_ids or record.root_provenance_id in pool_roots:
+            raise KShotProtocolError("query duplicates another query or overlaps the support pool")
+        pool_ids.add(record.trace_id)
+        pool_roots.add(record.root_provenance_id)
+
+    groups = _group_candidates(canonical_records, classes)
+    if expected_group_count is not None and len(groups) != expected_group_count:
+        raise KShotProtocolError(
+            f"expected {expected_group_count} sampling groups, found {len(groups)}"
         )
-        for class_id in classes
-    }
     insufficient = tuple(
-        (class_id, available[class_id])
-        for class_id in classes
-        if available[class_id] < k
+        (group, len(items)) for group, items in sorted(groups.items()) if len(items) < k
     )
     if insufficient:
         raise InfeasibleKShotError(insufficient, k)
 
-    deficits = {class_id: k for class_id in classes}
-    remaining = list(canonical_records)
-    selection_order: list[TraceRecord] = []
-    while any(deficit > 0 for deficit in deficits.values()):
-        deficient_classes = {
-            class_id for class_id, deficit in deficits.items() if deficit > 0
-        }
-        scarcity_counts = {
-            class_id: sum(
-                class_id in labels_by_id[record.trace_id] for record in remaining
-            )
-            for class_id in deficient_classes
-        }
-
-        def rank(record: TraceRecord) -> tuple[object, ...]:
-            record_labels = labels_by_id[record.trace_id]
-            deficient_covered = record_labels.intersection(deficient_classes)
-            total_deficit = sum(deficits[class_id] for class_id in deficient_covered)
-            scarcity = sum(
-                (
-                    Fraction(1, scarcity_counts[class_id])
-                    for class_id in deficient_covered
-                ),
-                start=Fraction(0, 1),
-            )
-            satisfied_labels = sum(
-                deficits[class_id] == 0 for class_id in record_labels
-            )
-            tie_rank = stable_digest(
-                "multilabel-kshot-v1/tie-rank",
-                dataset_fingerprint,
-                seed,
-                split_id,
-                record.trace_id,
-            )
-            return (
-                -len(deficient_covered),
-                -total_deficit,
-                -scarcity,
-                satisfied_labels,
-                tie_rank,
-                record.trace_id,
-            )
-
-        selected = min(remaining, key=rank)
-        covered = labels_by_id[selected.trace_id].intersection(deficient_classes)
-        if not covered:
-            raise KShotProtocolError(
-                "greedy selection stalled despite passing feasibility validation"
-            )
-        selection_order.append(selected)
-        remaining = [
-            record for record in remaining if record.trace_id != selected.trace_id
-        ]
-        for class_id in covered:
-            deficits[class_id] -= 1
-
-    coverage = {
-        class_id: sum(
-            class_id in labels_by_id[record.trace_id] for record in selection_order
+    selected: list[TraceRecord] = []
+    for group, items in sorted(groups.items()):
+        # The order depends on the run and group, never on k or the method.
+        ordered = sorted(
+            items,
+            key=lambda r: stable_digest(MULTILABEL_KSHOT_PROTOCOL, seed, group, r.trace_id),
         )
-        for class_id in classes
-    }
-    retained_ids = {record.trace_id for record in selection_order}
-    pruned_ids: list[str] = []
-    for record in reversed(selection_order):
-        record_labels = labels_by_id[record.trace_id]
-        if all(
-            coverage[class_id] - (class_id in record_labels) >= k
-            for class_id in classes
-        ):
-            retained_ids.remove(record.trace_id)
-            pruned_ids.append(record.trace_id)
-            for class_id in record_labels:
-                coverage[class_id] -= 1
+        selected.extend(ordered[:k])
 
-    support = tuple(
-        record for record in selection_order if record.trace_id in retained_ids
-    )
-    query = tuple(
-        record for record in canonical_records if record.trace_id not in retained_ids
-    )
-    support_trace_ids = {record.trace_id for record in support}
-    query_trace_ids = {record.trace_id for record in query}
-    support_roots = {record.root_provenance_id for record in support}
-    query_roots = {record.root_provenance_id for record in query}
-    if support_trace_ids.intersection(query_trace_ids):
-        raise KShotProtocolError("support/query trace_id overlap after selection")
-    if support_roots.intersection(query_roots):
-        raise KShotProtocolError("support/query root provenance overlap after selection")
+    support = tuple(sorted(selected, key=lambda record: record.trace_id))
+    coverage = Counter(label for record in support for label in record.active_label_indices)
 
     per_class = tuple((class_id, coverage[class_id]) for class_id in classes)
     coverage_values = [count for _, count in per_class]
@@ -236,8 +189,8 @@ def select_multilabel_kshot(
         max_coverage=max(coverage_values),
         mean_coverage=sum(coverage_values) / len(coverage_values),
         selected_trace_ids=tuple(record.trace_id for record in support),
-        selection_order=tuple(record.trace_id for record in selection_order),
-        pruned_trace_ids=tuple(pruned_ids),
+        selection_order=tuple(record.trace_id for record in selected),
+        pruned_trace_ids=(),
     )
     return KShotSelection(
         split_id=split_id,

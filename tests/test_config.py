@@ -15,7 +15,8 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(config.optimization.learning_rate, 1e-3)
         self.assertEqual(config.optimization.weight_decay, 1e-4)
         self.assertEqual(config.augmentation.stage1_probability, 0.2)
-        self.assertEqual(config.model.open_world_classes, 101)
+        self.assertEqual(config.model.open_world_classes, 100)
+        self.assertEqual(config.evaluation.multilabel_reduction, 'micro')
 
     def test_required_unresolved_field_is_rejected(self) -> None:
         with self.assertRaisesRegex(UnresolvedConfigError, "source_dataset"):

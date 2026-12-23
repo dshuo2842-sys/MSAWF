@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Mapping, Sequence, TypeVar
+from typing import TYPE_CHECKING, Callable, Mapping, Sequence, TypeVar
 
 import torch
 from torch import Tensor, nn
 
 from msawf.augmentation import InsertionTransform, PrefixOperator
-from msawf.checkpoints import Checkpoint, build_checkpoint
-from msawf.constants import L_MAX, OMEGA
+from msawf.constants import L_MAX, OMEGA, ROBUSTNESS_WEIGHTS
 from msawf.data import TraceRecord, validate_labels, validate_trace
 from msawf.utils import derive_seed, make_generator
 from msawf.utils.hashing import StableRNG
+
+if TYPE_CHECKING:
+    from msawf.checkpoints import Checkpoint
 
 ModulePairT = TypeVar("ModulePairT", bound=tuple[nn.Module, nn.Module])
 
@@ -139,9 +141,10 @@ class Stage3TrainerConfig:
     prefix_lengths: tuple[int, ...] = OMEGA
 
     def __post_init__(self) -> None:
-        values = (self.epochs, self.lambda_align, self.lambda_rob, self.insertion_probability)
-        if values != (50, 0.1, 0.5, 0.2):
-            raise ValueError("canonical Stage III config must be 50/0.1/0.5/0.2")
+        if (self.epochs, self.lambda_align, self.insertion_probability) != (50, 0.1, 0.2):
+            raise ValueError("Stage III requires 50 epochs, lambda_align=0.1 and p=0.2")
+        if self.lambda_rob not in ROBUSTNESS_WEIGHTS:
+            raise ValueError("lambda_rob is outside the reported sensitivity grid")
         if self.prefix_lengths != OMEGA:
             raise ValueError("canonical Stage III prefixes must equal Omega")
 
@@ -162,12 +165,11 @@ def initialize_modules(
     class_schema: str,
     split_id: str,
 ) -> tuple[ModulePairT, int]:
-    """Use PyTorch defaults inside the approved dedicated initialization domain."""
+    """Use a shared initialization stream for paired methods within each run."""
 
     initialization_seed = derive_seed(
-        "trainer-model-initialization-v1",
+        "paired-model-initialization-v2",
         base_seed,
-        method_variant,
         class_schema,
         split_id,
     )
@@ -259,6 +261,8 @@ def make_final_checkpoint(
 ) -> Checkpoint:
     if epoch != final_epoch:
         raise ValueError("canonical checkpoint output is restricted to the final epoch")
+    from msawf.checkpoints import build_checkpoint
+
     return build_checkpoint(
         stage=stage,
         artifact_role=f"{stage}-final",

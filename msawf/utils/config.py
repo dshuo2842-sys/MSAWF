@@ -9,6 +9,10 @@ from typing import Any, Iterable, Mapping
 
 from msawf.constants import (
     CANONICAL_SEED,
+    CONFIDENCE_THRESHOLDS,
+    ROBUSTNESS_WEIGHTS,
+    STABILITY_THRESHOLDS,
+    SUPPORT_SEEDS,
     CLOSED_WORLD_CLASSES,
     L_MAX,
     NOISE_EVALUATION_PROBABILITIES,
@@ -74,7 +78,7 @@ class ModelConfig:
         _require(self.feature_dim == 14_592, "canonical feature_dim must be 14592")
         _require(not self.feature_normalization, "canonical z is not normalized")
         _require(self.closed_world_classes == 100, "closed-world classes must be 100")
-        _require(self.open_world_classes == 101, "open-world classes must be 101")
+        _require(self.open_world_classes == OPEN_WORLD_CLASSES, "open-world labels use 100 websites")
 
 
 @dataclass(frozen=True)
@@ -113,6 +117,7 @@ class AugmentationConfig:
 @dataclass(frozen=True)
 class TrainingConfig:
     seed: int = CANONICAL_SEED
+    paired_significance: bool = False
     batch_size: int = 64
     stage1_epochs: int = 50
     stage2_epochs: int = 20
@@ -121,7 +126,10 @@ class TrainingConfig:
     early_stopping: bool = False
 
     def validate(self) -> None:
-        _require(self.seed == 18, "canonical seed must be 18")
+        _require(type(self.seed) is int and 0 <= self.seed < 2**64, "invalid training seed")
+        _require(type(self.paired_significance) is bool, "paired_significance must be boolean")
+        if not self.paired_significance:
+            _require(self.seed in SUPPORT_SEEDS, f"training seed must be in {SUPPORT_SEEDS}")
         _require(self.batch_size == 64, "canonical batch_size must be 64")
         _require(
             (self.stage1_epochs, self.stage2_epochs, self.stage3_epochs)
@@ -143,8 +151,8 @@ class LossConfig:
 
     def validate(self) -> None:
         _require(
-            (self.lambda_con, self.lambda_align, self.lambda_rob) == (0.1, 0.1, 0.5),
-            "canonical loss weights must be 0.1/0.1/0.5",
+            self.lambda_con == self.lambda_align == 0.1 and self.lambda_rob in ROBUSTNESS_WEIGHTS,
+            "invalid loss weights for the main experiment or sensitivity analysis",
         )
 
 
@@ -152,7 +160,7 @@ class LossConfig:
 class EvaluationConfig:
     probability_transform: str = "sigmoid"
     label_threshold: float = 0.5
-    multilabel_reduction: str = "samples"
+    multilabel_reduction: str = "micro"
     zero_division: int = 0
     top_k: int = 5
     confidence_threshold: float = 0.70
@@ -164,11 +172,11 @@ class EvaluationConfig:
     def validate(self) -> None:
         _require(self.probability_transform == "sigmoid", "probabilities use sigmoid")
         _require(self.label_threshold == 0.5, "label threshold must be 0.5")
-        _require(self.multilabel_reduction == "samples", "reduction must be samples")
+        _require(self.multilabel_reduction == "micro", "reduction must be micro")
         _require(self.zero_division == 0, "zero_division must be 0")
-        _require(self.top_k == 5, "five-tab canonical top_k must be 5")
-        _require(self.confidence_threshold == 0.70, "tau must be 0.70")
-        _require(self.stability_threshold == 0.70, "delta must be 0.70")
+        _require(type(self.top_k) is int and self.top_k in (2, 3, 4, 5), "fixed tab count must be 2 through 5")
+        _require(self.confidence_threshold in CONFIDENCE_THRESHOLDS, "invalid confidence threshold")
+        _require(self.stability_threshold in STABILITY_THRESHOLDS, "invalid stability threshold")
         _require(self.observation_points == OMEGA, "observation points must equal Omega")
         _require(not self.first_point_can_decide, "first prefix cannot decide early")
         _require(self.final_point_fallback, "final observation must produce output")
@@ -192,6 +200,7 @@ class PathsConfig:
 @dataclass(frozen=True)
 class FewShotConfig:
     way: int | str = UNRESOLVED
+    sampling_groups: int | str = UNRESOLVED
     shot: int | str = UNRESOLVED
     support_size: int | str = UNRESOLVED
     query_size: int | str = UNRESOLVED
@@ -200,8 +209,13 @@ class FewShotConfig:
         for field in fields(self):
             value = getattr(self, field.name)
             _require(
-                value == UNRESOLVED or (isinstance(value, int) and value > 0),
+                value == UNRESOLVED or (type(value) is int and value > 0),
                 f"{field.name} must be a positive integer or UNRESOLVED",
+            )
+        if UNRESOLVED not in (self.sampling_groups, self.shot, self.support_size):
+            _require(
+                self.support_size == self.sampling_groups * self.shot,
+                "support_size must equal sampling_groups times shot",
             )
 
 

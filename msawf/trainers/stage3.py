@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping
 
 import torch
 from torch import Tensor, nn
 
 from msawf.augmentation import InsertionTransform, PrefixOperator
-from msawf.checkpoints import Checkpoint, CheckpointCompatibility, load_for_stage_transition
 from msawf.losses import stage_three_objective
 from msawf.runtime import ScalarLogger, TrainingEngine
 
@@ -21,6 +20,9 @@ from .common import (
     model_dimensions,
     sample_prefix_length,
 )
+
+if TYPE_CHECKING:
+    from msawf.checkpoints import Checkpoint
 
 
 @dataclass(frozen=True)
@@ -82,6 +84,8 @@ class Stage3Finetuner:
         method_variant: str = "msawf",
         config_digest: str | None = None,
     ) -> "Stage3Finetuner":
+        from msawf.checkpoints import CheckpointCompatibility, load_for_stage_transition
+
         dimensions = model_dimensions(encoder, classifier)
         optimizer = load_for_stage_transition(
             checkpoint,

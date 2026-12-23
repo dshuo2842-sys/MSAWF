@@ -61,9 +61,9 @@ def sequence_digest(directions: Sequence[int] | Any) -> str:
         if hasattr(directions, "detach")
         else list(directions)
     )
-    canonical = [int(value) for value in values]
-    if any(value not in (-1, 1) for value in canonical):
+    if any(value not in (-1, 1) for value in values):
         raise ManifestError("observed sequence values must be {-1,+1}")
+    canonical = [int(value) for value in values]
     return sha256_hex(
         {"schema": "msawf-direction-sequence-v1", "directions": canonical}
     )
@@ -86,6 +86,10 @@ def fingerprint_records(records: Sequence[TraceRecord]) -> str:
             ),
             "domain": record.domain,
             "source_provenance": record.source_provenance,
+            **(
+                {"sampling_group_id": record.sampling_group_id}
+                if record.sampling_group_id is not None else {}
+            ),
         }
         for record in ordered
     ]
@@ -178,6 +182,7 @@ class TargetSplitManifestEntry:
     dataset_fingerprint: str
     source_provenance: str
     constituent_trace_ids: tuple[str, ...] = ()
+    sampling_group_id: str | None = None
 
     def __post_init__(self) -> None:
         _require_text(self.trace_id, "trace_id")
@@ -185,6 +190,8 @@ class TargetSplitManifestEntry:
         _require_text(self.split_id, "split_id")
         if self.role not in {"support", "query"}:
             raise ManifestError("role must be 'support' or 'query'")
+        if self.sampling_group_id is not None:
+            _require_text(self.sampling_group_id, "sampling_group_id")
         labels = _int_tuple(self.labels, "labels")
         if labels != tuple(sorted(set(labels))):
             raise ManifestError("labels must be unique and sorted")
@@ -206,6 +213,10 @@ class TargetSplitManifestEntry:
             "dataset_fingerprint": self.dataset_fingerprint,
             "source_provenance": self.source_provenance,
             "constituent_trace_ids": list(self.constituent_trace_ids),
+            **(
+                {"sampling_group_id": self.sampling_group_id}
+                if self.sampling_group_id is not None else {}
+            ),
         }
 
 
@@ -400,6 +411,7 @@ def manifest_from_payload(raw: Mapping[str, Any]) -> Manifest:
                     dataset_fingerprint=item["dataset_fingerprint"],
                     source_provenance=item["source_provenance"],
                     constituent_trace_ids=tuple(item.get("constituent_trace_ids", ())),
+                    sampling_group_id=item.get("sampling_group_id"),
                 )
                 for item in raw["entries"]
             )

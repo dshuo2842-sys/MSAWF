@@ -7,6 +7,9 @@
   },
   "few_shot": {
     "way": 100,
-    "shot": 10
+    "sampling_groups": 100,
+    "shot": 10,
+    "support_size": 1000,
+    "query_size": 1300
   }
 }

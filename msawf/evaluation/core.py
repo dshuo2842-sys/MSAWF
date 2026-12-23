@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
 from torch import Tensor, nn
 
-from msawf.checkpoints import Checkpoint, CheckpointCompatibilityError
-
 from .metrics import probabilities_from_logits
 from .prediction import EvaluationBatch
 
+if TYPE_CHECKING:
+    from msawf.checkpoints import Checkpoint
+
 
 def _validate_state(module: nn.Module, state: dict[str, Tensor] | object, name: str) -> None:
+    from msawf.checkpoints import CheckpointCompatibilityError
+
     if not isinstance(state, dict):
         state = dict(state)  # type: ignore[arg-type]
     expected = module.state_dict()
@@ -37,6 +41,8 @@ class PredictionEngine:
     device: torch.device | str = "cpu"
 
     def __post_init__(self) -> None:
+        from msawf.checkpoints import CheckpointCompatibilityError
+
         self.device = torch.device(self.device)
         if self.device.type != "cpu":
             raise ValueError("current evaluation implementation is CPU-only")
@@ -62,6 +68,8 @@ class PredictionEngine:
         self.classifier.to(self.device).eval()
 
     def validate_batch(self, batch: EvaluationBatch) -> None:
+        from msawf.checkpoints import CheckpointCompatibilityError
+
         if batch.manifest_digest != self.manifest_digest:
             raise PermissionError("evaluation batch does not belong to the immutable query manifest")
         if batch.dataset_fingerprint not in self.checkpoint.dataset_fingerprints.values():

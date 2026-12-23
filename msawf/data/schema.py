@@ -105,12 +105,17 @@ class TraceRecord:
     split_id: str | None = None
     root_provenance_id: str | None = None
     source_provenance: str | None = None
+    sampling_group_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.trace_id.strip():
             raise SchemaError("trace_id must not be empty")
         if not self.domain.strip():
             raise SchemaError("domain must not be empty")
+        if self.sampling_group_id is not None and (
+            not isinstance(self.sampling_group_id, str) or not self.sampling_group_id.strip()
+        ):
+            raise SchemaError("sampling_group_id must be a non-empty string")
         root_provenance_id = self.root_provenance_id or self.trace_id
         source_provenance = self.source_provenance or self.domain
         if not root_provenance_id.strip():

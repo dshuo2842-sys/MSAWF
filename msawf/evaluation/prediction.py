@@ -13,7 +13,7 @@ from msawf.data import validate_labels, validate_trace
 
 from .metrics import evaluate_multilabel_metrics, top_k_sets
 
-EVALUATION_RESULT_SCHEMA = "msawf-evaluation-result-v1"
+EVALUATION_RESULT_SCHEMA = "msawf-evaluation-result-v2"
 _RESULT_STATUSES = {"measured", "historical", "paper_stated", "synthetic_smoke", "illustrative"}
 
 
@@ -78,10 +78,16 @@ class PredictionRecord:
     protocol_version: str
     result_status: str
     schema_version: str = EVALUATION_RESULT_SCHEMA
+    decision_kind: str | None = None
 
     def __post_init__(self) -> None:
         if self.result_status not in _RESULT_STATUSES:
             raise ValueError("invalid evaluation result status")
+        if self.decision_kind == "undecided":
+            if (self.prefix_length != 0 or self.decision_length is not None or
+                    self.probabilities or self.predicted_set or self.top_k_set):
+                raise ValueError("an undecided episode cannot carry a prediction")
+            return
         if self.prefix_length <= 0 or self.decision_length is not None and self.decision_length <= 0:
             raise ValueError("observation lengths must be positive")
 
@@ -179,7 +185,9 @@ def build_aggregate_record(
     threshold: float = 0.5,
     k: int = 5,
 ) -> AggregateRecord:
-    metrics = evaluate_multilabel_metrics(probabilities, batch.labels, threshold=threshold, k=k).to_dict(k=k)
+    metrics = evaluate_multilabel_metrics(
+        probabilities, batch.labels, threshold=threshold, k=k
+    ).to_dict(k=k)
     metrics.update(extra_metrics or {})
     return AggregateRecord(
         method=method,

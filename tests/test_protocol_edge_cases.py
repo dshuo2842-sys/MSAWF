@@ -2,7 +2,6 @@ import hashlib
 import unittest
 
 from msawf.data import (
-    FiveSplitProtocolError,
     fingerprint_records,
     generate_five_splits,
 )
@@ -33,7 +32,7 @@ class ProtocolEdgeCaseTests(unittest.TestCase):
             [second.weighted_index([1, 2, 3, 4, 5]) for _ in range(50)],
         )
 
-    def test_identical_support_set_collision_is_a_protocol_failure(self) -> None:
+    def test_full_support_is_shared_across_training_seeds(self) -> None:
         records = (
             make_record(
                 "covers-all",
@@ -41,13 +40,13 @@ class ProtocolEdgeCaseTests(unittest.TestCase):
                 num_classes=5,
             ),
         )
-        with self.assertRaisesRegex(FiveSplitProtocolError, "collision"):
-            generate_five_splits(
-                records,
-                tuple(range(5)),
-                k=1,
-                dataset_fingerprint=fingerprint_records(records),
-            )
+        runs = generate_five_splits(
+            records, tuple(range(5)), k=1, dataset_fingerprint=fingerprint_records(records)
+        ).splits
+        self.assertEqual(len(runs), 5)
+        self.assertEqual(len({run.selection.seed for run in runs}), 5)
+        for run in runs:
+            self.assertEqual(run.selection.support_trace_ids, ("covers-all",))
 
 
 if __name__ == "__main__":

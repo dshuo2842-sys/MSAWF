@@ -9,20 +9,16 @@ from msawf.constants import (
     CANONICAL_CONSUMER_METHODS,
     CANONICAL_SEED,
     FIVE_SPLIT_PROTOCOL,
+    SUPPORT_SEEDS,
 )
 from msawf.data.kshot import KShotSelection, select_multilabel_kshot
-from msawf.data.leakage import (
-    LeakageError,
-    validate_manifest_leakage,
-    validate_pairwise_distinct_support_sets,
-)
+from msawf.data.leakage import validate_manifest_leakage
 from msawf.data.manifest import Manifest, TargetSplitManifestEntry
 from msawf.data.schema import TraceRecord
-from msawf.utils.hashing import derive_five_split_seed
 
 
 class FiveSplitProtocolError(ValueError):
-    """Raised when five canonical distinct splits cannot be generated."""
+    """Raised for an invalid five-run sampling configuration."""
 
 
 @dataclass(frozen=True)
@@ -39,14 +35,14 @@ class GeneratedSplit:
     def manifest_id_for_method(self, method: str) -> str:
         """Return the same canonical manifest ID for every approved method."""
 
-        if method not in self.manifest.consumer_methods:
+        if method.casefold() not in {name.casefold() for name in self.manifest.consumer_methods}:
             raise FiveSplitProtocolError(f"method is not an approved consumer: {method}")
         return self.manifest.digest
 
 
 @dataclass(frozen=True)
 class FiveSplitCollection:
-    """The five pairwise-distinct canonical target splits."""
+    """Five seeded runs sharing the same held-out evaluation set."""
 
     splits: tuple[GeneratedSplit, ...]
     base_seed: int
@@ -76,6 +72,7 @@ def _target_entry(
         seed=seed,
         dataset_fingerprint=dataset_fingerprint,
         source_provenance=str(record.source_provenance),
+        sampling_group_id=record.sampling_group_id,
     )
 
 
@@ -86,17 +83,18 @@ def generate_five_splits(
     k: int,
     dataset_fingerprint: str,
     base_seed: int = CANONICAL_SEED,
+    query_records: Sequence[TraceRecord] = (),
+    expected_group_count: int | None = None,
 ) -> FiveSplitCollection:
-    """Generate `split-0` through `split-4` independently of training."""
+    """Draw independent runs. At full support, all runs use the same pool."""
 
     if base_seed != CANONICAL_SEED:
         raise FiveSplitProtocolError(
             f"canonical five-split base_seed must be {CANONICAL_SEED}"
         )
     generated_splits: list[GeneratedSplit] = []
-    for index in range(5):
+    for index, seed in enumerate(SUPPORT_SEEDS):
         split_id = f"split-{index}"
-        seed = derive_five_split_seed(base_seed, dataset_fingerprint, split_id)
         selection = select_multilabel_kshot(
             records,
             monitored_classes,
@@ -104,17 +102,19 @@ def generate_five_splits(
             seed=seed,
             split_id=split_id,
             dataset_fingerprint=dataset_fingerprint,
+            query_records=query_records,
+            expected_group_count=expected_group_count,
         )
-        support_ids = {record.trace_id for record in selection.support}
         entries = tuple(
             _target_entry(
                 record,
                 split_id=split_id,
-                role="support" if record.trace_id in support_ids else "query",
+                role=role,
                 seed=seed,
                 dataset_fingerprint=dataset_fingerprint,
             )
-            for record in sorted(records, key=lambda item: item.trace_id)
+            for role, members in (("support", selection.support), ("query", selection.query))
+            for record in members
         )
         manifest = Manifest(
             kind="target-split",
@@ -133,11 +133,6 @@ def generate_five_splits(
             GeneratedSplit(selection=selection, manifest=manifest)
         )
 
-    manifests = tuple(generated.manifest for generated in generated_splits)
-    try:
-        validate_pairwise_distinct_support_sets(manifests)
-    except LeakageError as exc:
-        raise FiveSplitProtocolError(str(exc)) from exc
     return FiveSplitCollection(
         splits=tuple(generated_splits),
         base_seed=base_seed,

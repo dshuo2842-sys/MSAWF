@@ -29,45 +29,41 @@ def probabilities_from_logits(logits: Tensor) -> Tensor:
     return torch.sigmoid(logits)
 
 
-def _sample_counts(
+def _micro_scores(
     probabilities: Tensor, targets: Tensor, threshold: float
-) -> tuple[Tensor, Tensor, Tensor]:
+) -> tuple[float, float, float]:
+    """Pool counts over a complete run, with zero for undefined ratios."""
     _validate_probabilities_targets(probabilities, targets)
     if not 0.0 <= threshold <= 1.0:
         raise ValueError("threshold must be within [0,1]")
     predicted = probabilities >= threshold
     truth = targets == 1
-    tp = (predicted & truth).sum(dim=1).to(dtype=torch.float64)
-    fp = (predicted & ~truth).sum(dim=1).to(dtype=torch.float64)
-    fn = (~predicted & truth).sum(dim=1).to(dtype=torch.float64)
-    return tp, fp, fn
-
-
-def _safe_ratio(numerator: Tensor, denominator: Tensor) -> Tensor:
-    return torch.where(denominator > 0, numerator / denominator, torch.zeros_like(numerator))
+    tp = (predicted & truth).sum().item()
+    fp = (predicted & ~truth).sum().item()
+    fn = (~predicted & truth).sum().item()
+    return (
+        tp / (tp + fp) if tp + fp else 0.0,
+        tp / (tp + fn) if tp + fn else 0.0,
+        2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else 0.0,
+    )
 
 
 def multilabel_precision(
     probabilities: Tensor, targets: Tensor, *, threshold: float = 0.5
 ) -> float:
-    tp, fp, _ = _sample_counts(probabilities, targets, threshold)
-    return float(_safe_ratio(tp, tp + fp).mean().item())
+    return _micro_scores(probabilities, targets, threshold)[0]
 
 
 def multilabel_recall(
     probabilities: Tensor, targets: Tensor, *, threshold: float = 0.5
 ) -> float:
-    tp, _, fn = _sample_counts(probabilities, targets, threshold)
-    return float(_safe_ratio(tp, tp + fn).mean().item())
+    return _micro_scores(probabilities, targets, threshold)[1]
 
 
 def multilabel_f1(
     probabilities: Tensor, targets: Tensor, *, threshold: float = 0.5
 ) -> float:
-    tp, fp, fn = _sample_counts(probabilities, targets, threshold)
-    precision = _safe_ratio(tp, tp + fp)
-    recall = _safe_ratio(tp, tp + fn)
-    return float(_safe_ratio(2 * precision * recall, precision + recall).mean().item())
+    return _micro_scores(probabilities, targets, threshold)[2]
 
 
 def top_k_sets(probabilities: Tensor, *, k: int = 5) -> tuple[tuple[int, ...], ...]:
@@ -79,14 +75,33 @@ def top_k_sets(probabilities: Tensor, *, k: int = 5) -> tuple[tuple[int, ...], .
     return tuple(tuple(int(index) for index in row) for row in indices)
 
 
-def a_at_k(probabilities: Tensor, targets: Tensor, *, k: int = 5) -> float:
+def a_at_k(probabilities: Tensor, targets: Tensor, *, k: int = 5) -> float | None:
+    """Conditional ranking score. Background-only rows are outside its denominator."""
     _validate_probabilities_targets(probabilities, targets)
     top_sets = top_k_sets(probabilities, k=k)
     scores: list[float] = []
     for row, top_set in zip(targets, top_sets):
         true_set = set(torch.nonzero(row == 1, as_tuple=False).flatten().tolist())
-        scores.append(len(true_set.intersection(top_set)) / len(true_set) if true_set else 0.0)
-    return sum(scores) / len(scores)
+        if true_set:
+            scores.append(len(true_set.intersection(top_set)) / len(true_set))
+    return sum(scores) / len(scores) if scores else None
+
+
+def oracle_cardinality_accuracy(probabilities: Tensor, targets: Tensor) -> float | None:
+    """Mixed-tab ranking only. Never use the supplied cardinalities for micro scores."""
+    _validate_probabilities_targets(probabilities, targets)
+    sizes = targets.sum(dim=1).long()
+    total = 0.0
+    count = 0
+    for size in sizes.unique().tolist():
+        if size:
+            rows = sizes == size
+            score = a_at_k(probabilities[rows], targets[rows], k=size)
+            assert score is not None
+            n = int(rows.sum().item())
+            total += n * score
+            count += n
+    return total / count if count else None
 
 
 @dataclass(frozen=True)
@@ -94,14 +109,14 @@ class MetricValues:
     precision: float
     recall: float
     f1: float
-    a_at_k: float
+    a_at_k: float | None
 
     def to_dict(self, *, k: int = 5) -> dict[str, float]:
         return {
             "precision": self.precision,
             "recall": self.recall,
             "f1": self.f1,
-            f"a_at_{k}": self.a_at_k,
+            **({f"a_at_{k}": self.a_at_k} if self.a_at_k is not None else {}),
         }
 
 
@@ -112,11 +127,14 @@ def evaluate_multilabel_metrics(
     threshold: float = 0.5,
     k: int = 5,
 ) -> MetricValues:
+    """Score all rows for micro metrics and monitored rows for A@K."""
+    top_k_score = a_at_k(probabilities, targets, k=k)
+    precision, recall, f1 = _micro_scores(probabilities, targets, threshold)
     return MetricValues(
-        precision=multilabel_precision(probabilities, targets, threshold=threshold),
-        recall=multilabel_recall(probabilities, targets, threshold=threshold),
-        f1=multilabel_f1(probabilities, targets, threshold=threshold),
-        a_at_k=a_at_k(probabilities, targets, k=k),
+        precision=precision,
+        recall=recall,
+        f1=f1,
+        a_at_k=top_k_score,
     )
 
 
@@ -140,12 +158,11 @@ def average_observation_ratio(
     return average_decision_length(decision_lengths) / max_length * 100.0
 
 
-def early_decision_rate(
-    decision_lengths: Sequence[int], *, max_length: int = 15_000
-) -> float:
-    if not decision_lengths or any(length <= 0 or length > max_length for length in decision_lengths):
-        raise ValueError("decision lengths must lie within the observation window")
-    return sum(length < max_length for length in decision_lengths) / len(decision_lengths) * 100.0
+def early_decision_rate(decision_kinds: Sequence[str]) -> float:
+    """EDR uses all episodes. A short terminal fallback is not an early exit."""
+    if not decision_kinds or not set(decision_kinds) <= {"early", "fallback", "cap", "budget", "undecided"}:
+        raise ValueError("supply the decision category for every episode")
+    return 100.0 * decision_kinds.count("early") / len(decision_kinds)
 
 
 def split_mean_std(values: Sequence[float], *, correction: int) -> tuple[float, float]:

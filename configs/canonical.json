@@ -12,7 +12,7 @@
     "feature_dim": 14592,
     "feature_normalization": false,
     "closed_world_classes": 100,
-    "open_world_classes": 101
+    "open_world_classes": 100
   },
   "optimization": {
     "optimizer": "AdamW",
@@ -28,6 +28,7 @@
   },
   "training": {
     "seed": 18,
+    "paired_significance": false,
     "batch_size": 64,
     "stage1_epochs": 50,
     "stage2_epochs": 20,
@@ -43,7 +44,7 @@
   "evaluation": {
     "probability_transform": "sigmoid",
     "label_threshold": 0.5,
-    "multilabel_reduction": "samples",
+    "multilabel_reduction": "micro",
     "zero_division": 0,
     "top_k": 5,
     "confidence_threshold": 0.7,
@@ -61,7 +62,8 @@
     "checkpoint_output_dir": "UNRESOLVED"
   },
   "few_shot": {
-    "way": "UNRESOLVED",
+    "way": 100,
+    "sampling_groups": 100,
     "shot": "UNRESOLVED",
     "support_size": "UNRESOLVED",
     "query_size": "UNRESOLVED"

@@ -1,8 +1,7 @@
 import unittest
 
-from msawf.constants import CANONICAL_CONSUMER_METHODS, CANONICAL_SEED
+from msawf.constants import CANONICAL_CONSUMER_METHODS
 from msawf.data import fingerprint_records, generate_five_splits
-from msawf.utils import derive_five_split_seed
 from protocol_fixtures import make_pair_records
 
 
@@ -32,10 +31,9 @@ class FiveSplitProtocolTests(unittest.TestCase):
         for index, generated in enumerate(first.splits):
             split_id = f"split-{index}"
             self.assertEqual(generated.selection.split_id, split_id)
-            self.assertEqual(
-                generated.selection.seed,
-                derive_five_split_seed(CANONICAL_SEED, self.fingerprint, split_id),
-            )
+            self.assertEqual(generated.selection.seed, (18, 28, 38, 48, 58)[index])
+            self.assertEqual(len(generated.selection.support), 15)
+            self.assertFalse(generated.selection.query)
 
     def test_all_methods_share_one_manifest_id_per_split(self) -> None:
         collection = self.generate()

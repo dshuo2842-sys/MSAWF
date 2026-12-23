@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping
 
 import torch
 from torch import Tensor, nn
 
 from msawf.augmentation import InsertionTransform, PrefixOperator
-from msawf.checkpoints import Checkpoint
 from msawf.losses import classification_loss, consistency_loss
 from msawf.runtime import ScalarLogger, TrainingEngine
 
@@ -20,6 +19,9 @@ from .common import (
     make_final_checkpoint,
     sample_prefix_length,
 )
+
+if TYPE_CHECKING:
+    from msawf.checkpoints import Checkpoint
 
 
 @dataclass(frozen=True)

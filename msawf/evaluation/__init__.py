@@ -12,8 +12,9 @@ from .metrics import (
     multilabel_f1,
     multilabel_precision,
     multilabel_recall,
+    oracle_cardinality_accuracy,
 )
-from .open_world import OpenWorldEvaluator, encode_open_world_target
+from .open_world import OpenWorldEvaluator, encode_open_world_target, score_open_world
 from .prediction import AggregateRecord, EvaluationBatch, EvaluationResult, PredictionRecord
 from .prefix import FixedPrefixEvaluator
 from .robustness import RobustnessEvaluator
@@ -38,4 +39,6 @@ __all__ = [
     "multilabel_f1",
     "multilabel_precision",
     "multilabel_recall",
+    "oracle_cardinality_accuracy",
+    "score_open_world",
 ]

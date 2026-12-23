@@ -1,7 +1,9 @@
 {
   "model": {
-    "open_world_classes": 101
+    "open_world_classes": 100
   },
+  "evaluation": {"top_k": 2},
+  "few_shot": {"way": 100, "sampling_groups": 100, "shot": 10, "support_size": 1000, "query_size": 900},
   "paths": {
     "target_dataset": "data/processed/target_real_open_world.jsonl",
     "split_manifest": "data/manifests/open-world-split-0.json",

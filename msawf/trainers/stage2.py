@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping
 
 import torch
 from torch import Tensor, nn
 
 from msawf.augmentation import PrefixOperator
-from msawf.checkpoints import Checkpoint, CheckpointCompatibility, load_for_stage_transition
 from msawf.losses import bridge_alpha, bridge_loss, classification_loss
 from msawf.runtime import (
     DeterministicBatchLoader,
@@ -25,6 +24,9 @@ from .common import (
     model_dimensions,
     sample_prefix_length,
 )
+
+if TYPE_CHECKING:
+    from msawf.checkpoints import Checkpoint
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,8 @@ class Stage2BridgeTrainer:
         method_variant: str = "msawf",
         config_digest: str | None = None,
     ) -> "Stage2BridgeTrainer":
+        from msawf.checkpoints import CheckpointCompatibility, load_for_stage_transition
+
         dimensions = model_dimensions(encoder, classifier)
         optimizer = load_for_stage_transition(
             checkpoint,

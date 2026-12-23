@@ -8,12 +8,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Sequence
 
-from msawf.checkpoints import load_checkpoint
 from msawf.models import Classifier, Encoder
 from msawf.utils import load_config, sha256_hex
 
 from .closed_world import ClosedWorldEvaluator
-from .core import PredictionEngine
 from .early_decision import EarlyDecisionEvaluator
 from .open_world import OpenWorldEvaluator
 from .prefix import FixedPrefixEvaluator
@@ -56,6 +54,16 @@ def initialize_evaluation(argv: Sequence[str] | None = None) -> InitializedEvalu
     if not args.initialize_only:
         raise ValueError("public data evaluation is not started without --initialize-only")
     config = load_config(args.config)
+    try:
+        from msawf.checkpoints import load_checkpoint
+        from .core import PredictionEngine
+    except ModuleNotFoundError as exc:
+        if exc.name != "msawf.checkpoints":
+            raise
+        raise RuntimeError(
+            "Checkpoint evaluation needs the separate msawf.checkpoints package. "
+            "Offline metric functions do not require it."
+        ) from exc
     checkpoint = load_checkpoint(args.checkpoint)
     config_digest = sha256_hex(asdict(config))
     open_world = args.command == "eval_open_world"
@@ -72,13 +80,21 @@ def initialize_evaluation(argv: Sequence[str] | None = None) -> InitializedEvalu
         expected_stage="stage3",
         device="cpu",
     )
-    base = OpenWorldEvaluator(engine) if open_world else ClosedWorldEvaluator(engine)
+    base = (
+        OpenWorldEvaluator(engine, run_seed=config.training.seed)
+        if open_world else ClosedWorldEvaluator(
+            engine, run_seed=config.training.seed, k=config.evaluation.top_k
+        )
+    )
     if args.command == "eval_robustness":
         evaluator: object = RobustnessEvaluator(base)
     elif args.command == "eval_prefix":
         evaluator = FixedPrefixEvaluator(base)
     elif args.command == "eval_early":
-        evaluator = EarlyDecisionEvaluator(base)
+        evaluator = EarlyDecisionEvaluator(
+            base, confidence_threshold=config.evaluation.confidence_threshold,
+            stability_threshold=config.evaluation.stability_threshold,
+        )
     else:
         evaluator = base
     return InitializedEvaluation(

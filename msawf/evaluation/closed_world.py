@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import torch
 
 from msawf.augmentation import InsertionTransform, PrefixOperator
-from msawf.constants import CLOSED_WORLD_CLASSES, L_MAX
+from msawf.constants import CANONICAL_SEED, CLOSED_WORLD_CLASSES, L_MAX
 from msawf.utils import derive_seed, make_generator
 
-from .core import PredictionEngine
 from .prediction import (
     EvaluationBatch,
     EvaluationResult,
@@ -16,7 +17,10 @@ from .prediction import (
     build_prediction_records,
 )
 
-CLOSED_WORLD_PROTOCOL = "msawf-closed-world-v1"
+if TYPE_CHECKING:
+    from .core import PredictionEngine
+
+CLOSED_WORLD_PROTOCOL = "msawf-closed-world-v2"
 
 
 class ClosedWorldEvaluator:
@@ -24,9 +28,15 @@ class ClosedWorldEvaluator:
 
     protocol_version = CLOSED_WORLD_PROTOCOL
 
-    def __init__(self, engine: PredictionEngine) -> None:
+    def __init__(
+        self, engine: PredictionEngine, *, run_seed: int = CANONICAL_SEED, k: int = 5
+    ) -> None:
         if engine.expected_output_dim != CLOSED_WORLD_CLASSES:
             raise ValueError("closed-world evaluation requires 100 classifier outputs")
+        if k not in (2, 3, 4, 5):
+            raise ValueError("fixed-tab evaluation requires K in 2 through 5")
+        self.k = k
+        self.run_seed = run_seed
         self.engine = engine
         self.prefix_operator = PrefixOperator()
 
@@ -39,28 +49,25 @@ class ClosedWorldEvaluator:
     ) -> torch.Tensor:
         if insertion_probability not in (0.0, 0.1, 0.2, 0.3):
             raise ValueError("evaluation insertion probability must be one of 0/0.1/0.2/0.3")
-        prefixed = self.prefix_operator(batch.traces, prefix_length)
         if insertion_probability == 0.0:
-            return prefixed
+            return self.prefix_operator(batch.traces, prefix_length)
         transform = InsertionTransform(insertion_probability)
         rows: list[torch.Tensor] = []
         for index, root_id in enumerate(batch.root_provenance_ids):
             seed = derive_seed(
-                "evaluation-insertion-v1",
-                self.engine.checkpoint.content_digest,
-                batch.manifest_digest,
-                batch.split_id,
+                "paired-evaluation-insertion-v2",
+                self.run_seed,
                 root_id,
-                prefix_length,
                 insertion_probability,
             )
             result = transform(
-                prefixed[index], batch.labels[index], generator=make_generator(seed)
+                batch.traces[index], batch.labels[index], generator=make_generator(seed)
             )
             if not torch.equal(result.labels, batch.labels[index]):
                 raise RuntimeError("evaluation insertion changed a label")
             rows.append(result.trace)
-        return torch.stack(rows)
+        # At evaluation time inserted packets consume the observation budget.
+        return self.prefix_operator(torch.stack(rows), prefix_length)
 
     def evaluate(
         self,
@@ -88,6 +95,7 @@ class ClosedWorldEvaluator:
             method=self.engine.checkpoint.method_variant,
             protocol_version=self.protocol_version,
             result_status=status,
+            k=self.k,
         )
         aggregate = build_aggregate_record(
             batch=batch,
@@ -98,5 +106,6 @@ class ClosedWorldEvaluator:
             method=self.engine.checkpoint.method_variant,
             protocol_version=self.protocol_version,
             result_status=status,
+            k=self.k,
         )
         return EvaluationResult(records, aggregate)

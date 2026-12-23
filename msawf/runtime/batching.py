@@ -146,31 +146,34 @@ def iter_cycled_pairs(
     *,
     epoch: int,
 ) -> Iterator[PairedBatch[SourceBatchT, TargetBatchT]]:
-    """Traverse the longer loader once and deterministically cycle the shorter."""
+    """Traverse the source once. Resume the target stream at its global offset.
 
-    steps = max(len(source_loader), len(target_loader))
-    source_cycle = 0
-    target_cycle = 0
-    source_iterator = source_loader.iter_epoch(epoch=epoch, cycle=source_cycle)
-    target_iterator = target_loader.iter_epoch(epoch=epoch, cycle=target_cycle)
-    for step in range(steps):
-        try:
-            source = next(source_iterator)
-        except StopIteration:
-            source_cycle += 1
-            source_iterator = source_loader.iter_epoch(epoch=epoch, cycle=source_cycle)
-            source = next(source_iterator)
+    A target pass has its own shuffle, independent of source epoch boundaries.
+    Seeking by batch index also reproduces a single epoch in isolation.
+    """
+    if epoch < 1:
+        raise ValueError("epoch must be positive")
+    target_cycle, offset = divmod((epoch - 1) * len(source_loader), len(target_loader))
+
+    def target_pass(cycle: int, start: int = 0) -> Iterator[TargetBatchT]:
+        sampler = target_loader.sampler(epoch=1, cycle=cycle)
+        for index, indices in enumerate(sampler):
+            if index >= start:
+                yield target_loader.collate_fn([target_loader.dataset[i] for i in indices])
+
+    target_iterator = target_pass(target_cycle, offset)
+    for step, source in enumerate(source_loader.iter_epoch(epoch=epoch)):
         try:
             target = next(target_iterator)
         except StopIteration:
             target_cycle += 1
-            target_iterator = target_loader.iter_epoch(epoch=epoch, cycle=target_cycle)
+            target_iterator = target_pass(target_cycle)
             target = next(target_iterator)
         yield PairedBatch(
             source=source,
             target=target,
             step=step,
-            source_cycle=source_cycle,
+            source_cycle=0,
             target_cycle=target_cycle,
         )
 

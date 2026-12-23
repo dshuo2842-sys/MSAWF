@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+from importlib.util import find_spec
 import platform
 import random
 import tempfile
@@ -8,12 +11,6 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from msawf.checkpoints import (
-    CHECKPOINT_SCHEMA_VERSION,
-    Checkpoint,
-    compute_checkpoint_digest,
-    save_checkpoint,
-)
 from msawf.constants import L_MAX, OMEGA
 from msawf.evaluation import (
     ClosedWorldEvaluator,
@@ -33,7 +30,7 @@ from msawf.evaluation import (
     multilabel_recall,
 )
 from msawf.evaluation.cli import COMMANDS, initialize_evaluation
-from msawf.evaluation.core import PredictionEngine
+from msawf.evaluation.prediction import build_aggregate_record
 from msawf.models import Classifier, Encoder
 from msawf.utils import load_config, sha256_hex
 
@@ -71,6 +68,8 @@ def make_checkpoint(
     dataset_fingerprint: str,
     manifest_digest: str,
 ) -> Checkpoint:
+    from msawf.checkpoints import CHECKPOINT_SCHEMA_VERSION, Checkpoint, compute_checkpoint_digest
+
     optimizer = torch.optim.AdamW(
         list(encoder.parameters()) + list(classifier.parameters()),
         lr=1e-3,
@@ -122,8 +121,8 @@ def make_checkpoint(
 
 def make_batch(output_dim: int, *, open_world: bool = False) -> EvaluationBatch:
     traces = torch.zeros((2, L_MAX), dtype=torch.float32)
-    traces[0, :8] = torch.tensor([1, -1, 1, -1, 1, -1, 1, -1])
-    traces[1, :8] = torch.tensor([-1, 1, -1, 1, -1, 1, -1, 1])
+    traces[0, :6000] = 1
+    traces[1, :8000] = -1
     labels = torch.zeros((2, output_dim), dtype=torch.float32)
     if open_world:
         labels[0] = encode_open_world_target((), contains_unmonitored=True)
@@ -144,6 +143,8 @@ def make_batch(output_dim: int, *, open_world: bool = False) -> EvaluationBatch:
 
 
 def make_evaluator(output_dim: int, *, open_world: bool = False):
+    from msawf.evaluation.core import PredictionEngine
+
     source_encoder = TinyEncoder()
     source_classifier = TinyClassifier(output_dim)
     snapshot = {"schema": "evaluation-smoke", "output_dim": output_dim}
@@ -181,14 +182,28 @@ class EvaluationSmokeTests(unittest.TestCase):
             [[1, 1, 0, 0, 0, 0], [0, 0, 0, 0, 0, 1]], dtype=torch.float32
         )
         self.assertAlmostEqual(multilabel_precision(probabilities, targets), 0.2)
-        self.assertAlmostEqual(multilabel_recall(probabilities, targets), 0.5)
-        self.assertAlmostEqual(multilabel_f1(probabilities, targets), 2 / 7)
+        self.assertAlmostEqual(multilabel_recall(probabilities, targets), 2 / 3)
+        self.assertAlmostEqual(multilabel_f1(probabilities, targets), 4 / 13)
         self.assertAlmostEqual(a_at_k(probabilities, targets, k=5), 0.5)
         self.assertEqual(degradation_rate(1.0, 0.75), 25.0)
         self.assertEqual(average_decision_length((5000, 15000)), 10000.0)
         self.assertAlmostEqual(average_observation_ratio((5000, 15000)), 200 / 3)
-        self.assertEqual(early_decision_rate((5000, 15000)), 50.0)
+        self.assertEqual(early_decision_rate(("early", "cap")), 50.0)
 
+    def test_background_is_not_a_website_but_its_false_positives_count(self) -> None:
+        batch = make_batch(100, open_world=True)
+        probabilities = batch.labels.clone()
+        probabilities[0, 2] = 0.6
+        aggregate = build_aggregate_record(
+            batch=batch, probabilities=probabilities, checkpoint_digest="checkpoint",
+            config_digest="config", condition="clean", method="MSAWF",
+            protocol_version="test", result_status="synthetic_smoke",
+        )
+        self.assertAlmostEqual(aggregate.metrics["precision"], 2 / 3)
+        self.assertAlmostEqual(aggregate.metrics["recall"], 1)
+        self.assertAlmostEqual(aggregate.metrics["f1"], 4 / 5)
+
+    @unittest.skipUnless(find_spec("msawf.checkpoints"), "external checkpoint I/O required")
     def test_closed_robustness_prefix_and_early_inference_smoke(self) -> None:
         evaluator, encoder, classifier = make_evaluator(100)
         batch = make_batch(100)
@@ -210,17 +225,21 @@ class EvaluationSmokeTests(unittest.TestCase):
         self.assertFalse(encoder.training)
         self.assertFalse(classifier.training)
 
-    def test_open_world_101_schema_and_inference_smoke(self) -> None:
+    @unittest.skipUnless(find_spec("msawf.checkpoints"), "external checkpoint I/O required")
+    def test_open_world_100_schema_and_inference_smoke(self) -> None:
         pure = encode_open_world_target((), contains_unmonitored=True)
         mixed = encode_open_world_target((1, 3), contains_unmonitored=True)
-        self.assertEqual(tuple(torch.nonzero(pure).flatten().tolist()), (100,))
-        self.assertEqual(tuple(torch.nonzero(mixed).flatten().tolist()), (1, 3, 100))
-        evaluator, _, _ = make_evaluator(101, open_world=True)
-        result = evaluator.evaluate(make_batch(101, open_world=True))
-        self.assertEqual(len(result.predictions[0].probabilities), 101)
-        self.assertEqual(len(result.predictions[0].top_k_set), 5)
+        self.assertEqual(tuple(torch.nonzero(pure).flatten().tolist()), ())
+        self.assertEqual(tuple(torch.nonzero(mixed).flatten().tolist()), (1, 3))
+        evaluator, _, _ = make_evaluator(100, open_world=True)
+        result = evaluator.evaluate(make_batch(100, open_world=True))
+        self.assertEqual(len(result.predictions[0].probabilities), 100)
+        self.assertEqual(len(result.predictions[0].top_k_set), 2)
 
+    @unittest.skipUnless(find_spec("msawf.checkpoints"), "external checkpoint I/O required")
     def test_cli_initialize_only_smoke(self) -> None:
+        from msawf.checkpoints import save_checkpoint
+
         config_path = Path(__file__).resolve().parents[1] / "configs" / "canonical.json"
         config = load_config(config_path)
         snapshot = asdict(config)

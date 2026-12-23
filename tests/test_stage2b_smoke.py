@@ -1,3 +1,4 @@
+from importlib.util import find_spec
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,11 +6,6 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from msawf.checkpoints import (
-    CheckpointCompatibilityError,
-    load_checkpoint,
-    save_checkpoint,
-)
 from msawf.constants import L_MAX
 from msawf.methods import get_method_plan, list_method_plans
 from msawf.runtime import DeterministicBatchLoader, DeterministicBatchSampler, iter_cycled_pairs
@@ -102,7 +98,10 @@ class Stage2BSmokeTests(unittest.TestCase):
         self.assertEqual(len(pairs), 3)
         self.assertEqual([pair.target_cycle for pair in pairs], [0, 1, 2])
 
+    @unittest.skipUnless(find_spec("msawf.checkpoints"), "external checkpoint I/O required")
     def test_three_stage_step_and_checkpoint_roundtrip_smoke(self) -> None:
+        from msawf.checkpoints import CheckpointCompatibilityError, load_checkpoint, save_checkpoint
+
         torch.manual_seed(18)
         encoder = TinyEncoder()
         classifier = TinyClassifier()
